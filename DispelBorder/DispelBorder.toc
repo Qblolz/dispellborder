@@ -4,6 +4,7 @@
 ## Author: cybermind, Qblolz (Sirus Reborn adaptation)
 ## Version: 1.6.0-mop
 ## SavedVariables: DispelBorderDB
+## X-Sirus-Update: https://github.com/Qblolz/dispellborder/tree/sirus_reborn/DispelBorder
 
 Libs\LibStub\LibStub.lua
 Libs\CallbackHandler-1.0\CallbackHandler-1.0.xml
