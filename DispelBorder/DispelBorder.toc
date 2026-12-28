@@ -1,7 +1,7 @@
 ## Interface: 50400
 ## Title: DispelBorder
 ## Notes: Shows the same border around dispellable buffs that appears around spellstealable buffs
-## Author: cybermind
+## Author: cybermind, Qblolz (Sirus Reborn adaptation)
 ## Version: 1.6.0-mop
 ## SavedVariables: DispelBorderDB
 

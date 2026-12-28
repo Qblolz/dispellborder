@@ -1,15 +1,17 @@
 
 
 
--- this is where I can easily add localization for Enrage tooltip reading
+-- this is where I can easily add localization for tooltip type reading
 -- thanks norya for German translation
-local ENRAGE_STRING
+local ENRAGE_STRING, MAGIC_STRING
 if (GetLocale() == "enUS") then
-	ENRAGE_STRING = "Enrage"
+	ENRAGE_STRING, MAGIC_STRING = "Enrage", "Magic"
 elseif (GetLocale() == "deDE") then 
-	ENRAGE_STRING = "Wut"
+	ENRAGE_STRING, MAGIC_STRING = "Wut", "Magie"
+elseif (GetLocale() == "ruRU") then
+	ENRAGE_STRING, MAGIC_STRING = "Неистовство", "Магия"
 else
-	ENRAGE_STRING = "Enrage"
+	ENRAGE_STRING, MAGIC_STRING = "Enrage", "Magic"
 end
 
 
@@ -26,6 +28,18 @@ local function ResetTooltip()
 	DBT:Hide()
 	DBT:SetOwner(WorldFrame, "ANCHOR_NONE")
 	DBT:ClearLines()
+end
+
+local function GetTooltipAuraType()
+	for index = 1, DBT:NumLines() do
+		local cell = _G["DispelBorderTooltipTextRight" .. index]
+		local text = cell and cell:GetText()
+		if text == MAGIC_STRING then
+			return "Magic"
+		elseif text == ENRAGE_STRING then
+			return "Enrage"
+		end
+	end
 end
 
 
@@ -60,6 +74,11 @@ local options = {
 					type = "description",
 					order = 2,
 					name = "Addon that shows the same border around dispellable buffs that appears around spellstealable buffs.",
+				},
+				credit = {
+					type = "description",
+					order = 2.5,
+					name = "|cff808080Sirus Reborn: Qb (qblolz)|r",
 				},
 				hdr1 = {
 					type = "header",
@@ -171,7 +190,10 @@ function DispelBorder:OnInitialize()
 
 	-- installs option panel
 	LibStub("AceConfigRegistry-3.0"):RegisterOptionsTable("DispelBorder", options)
-	LibStub("AceConfigDialog-3.0"):AddToBlizOptions("DispelBorder", nil, nil, "General")
+	-- The client's Settings backend can be broken (SettingsInbound nil); fail softly.
+	pcall(function()
+		LibStub("AceConfigDialog-3.0"):AddToBlizOptions("DispelBorder", nil, nil, "General")
+	end)
 
 	-- if we are a warlock, we only want to highlight if the fel hunter is out, so register this event to help track
 	if (eclass == "WARLOCK") then
@@ -206,14 +228,12 @@ function DispelBorder_CheckBuff(name, rank, icon, count, debuffType, duration, e
 	elseif (((uid == "target" and DispelBorderDB.enabletarget) or (uid == "focus" and DispelBorderDB.enablefocus)) and DispelBorder_CanDispelEnemy() and (UnitIsEnemy("player", uid) or UnitCanAttack("player", uid))) then
 		-- check for valid dispellable buff
 		
-		-- check for Enrage buffs (but only if there is no "known" debuffType and the player can even dispel them)
-		-- if it is, change the "debuffType" so 1: our type-checking code is simpler and 2: other addons could potentially get this info (?)
-		if (debuffType == "" and DispelBorder_CanDispelEnemyType("Enrage")) then
+		-- Some buffs do not expose Magic/Enrage in the aura return; read the
+		-- type from the tooltip in that case.
+		if (debuffType ~= "Magic" and debuffType ~= "Enrage") then
 			ResetTooltip()
 			DBT:SetUnitBuff(...) -- pass exact UnitBuff/UnitAura parameters to SetUnitBuff to make things easier
-			if (DispelBorderTooltipTextRight1:GetText() == ENRAGE_STRING) then
-				debuffType = "Enrage"
-			end
+			debuffType = GetTooltipAuraType() or debuffType
 		end
 
 		-- if we can dispel it
@@ -311,7 +331,7 @@ function DispelBorder_CanDispelEnemy()
 	-- if we include them, they would incorrectly get borders around all magic buffs, even ones they cannot actually spellsteal
 	
 	-- only true for warriors if prot, and for warlocks if fel hunter is out
-	if (eclass == "HUNTER" or eclass == "MAGE" or eclass == "PRIEST" or eclass == "SHAMAN" or eclass == "ROGUE" or eclass == "DRUID" or (eclass == "WARLOCK" and HasDispelPet) or (eclass == "WARRIOR" and GetSpecialization() == 3)) then
+	if (eclass == "HUNTER" or eclass == "MAGE" or eclass == "PRIEST" or eclass == "SHAMAN" or eclass == "DRUID" or (eclass == "WARLOCK" and HasDispelPet) or (eclass == "WARRIOR" and GetSpecialization() == 3)) then
 		return true
 	end
 	
@@ -328,7 +348,8 @@ function DispelBorder_CanDispelEnemyType(t)
 			return true
 		end
 	elseif (t == "Enrage") then
-		if (eclass == "HUNTER" or eclass == "ROGUE" or eclass == "DRUID") then
+		-- MoP has no rogue enrage dispel (Anesthetic Poison is gone).
+		if (eclass == "HUNTER" or eclass == "DRUID") then
 			return true
 		end
 	end
