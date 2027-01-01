@@ -94,24 +94,6 @@ local options = {
 					get = function() return DispelBorderDB.enabletarget end,
 					set = function() DispelBorderDB.enabletarget = not DispelBorderDB.enabletarget end,
 				},
-				enlargetarget = {
-					type = "toggle",
-					order = 5,
-					width = "double",
-					name = "Enlarge Dispellable Enemy Buffs",
-					desc = "Shows the dispellable buff as enlarged, as if you had casted it. Will work similarly with any unitframe addon that distinguishes buffs you casted.",
-					get = function() return DispelBorderDB.enlargetarget end,
-					set = function() DispelBorderDB.enlargetarget = not DispelBorderDB.enlargetarget end,
-				},
-				enlargesstarget = {
-					type = "toggle",
-					order = 6,
-					width = "double",
-					name = "Enlarge Spellstealable Buffs",
-					desc = "Enlarges buffs that are actually spellstealable for a mage (mage only)",
-					get = function() return DispelBorderDB.enlargesstarget end,
-					set = function() DispelBorderDB.enlargesstarget = not DispelBorderDB.enlargesstarget end,
-				},
 				hdr2 = {
 					type = "header",
 					name = "Focus Frame",
@@ -126,43 +108,6 @@ local options = {
 					get = function() return DispelBorderDB.enablefocus end,
 					set = function() DispelBorderDB.enablefocus = not DispelBorderDB.enablefocus end,
 				},
-				enlargefocus = {
-					type = "toggle",
-					order = 9,
-					width = "double",
-					name = "Enlarge Dispellable Enemy Buffs",
-					desc = "Shows the dispellable buff as enlarged, as if you had casted it. Will work similarly with any unitframe addon that distinguishes buffs you casted.",
-					get = function() return DispelBorderDB.enlargefocus end,
-					set = function() DispelBorderDB.enlargefocus = not DispelBorderDB.enlargefocus end,
-				},
-				enlargessfocus = {
-					type = "toggle",
-					order = 10,
-					width = "double",
-					name = "Enlarge Spellstealable Buffs",
-					desc = "Enlarges buffs that are actually spellstealable for a mage (mage only)",
-					get = function() return DispelBorderDB.enlargessfocus end,
-					set = function() DispelBorderDB.enlargessfocus = not DispelBorderDB.enlargessfocus end,
-				},
-				hdr3 = {
-					type = "header",
-					name = "Technical Options",
-					order = 11,
-				},
-				hdr3desc = {
-					type = "description",
-					name = "These are fairly technical options. Details are available in the tooltips for each option. It is best to leave these alone if you do not understand them.",
-					order = 12,
-				},
-				hookunitaura = {
-					type = "toggle",
-					width = "double",
-					order = 13,
-					name = "Hook UnitAura",
-					desc = "Hooks the UnitAura API function. Allows for better support with custom buff frame addons, but impairs right-click-to-cancel support in combat. Since custom buff frame addons generally do not allow this anyway, it is recommended that you only enable this with custom buff frame addons.\n\nDefault unchecked. Requires reload.",
-					get = function() return DispelBorderDB.hookunitaura end,
-					set = function() DispelBorderDB.hookunitaura = not DispelBorderDB.hookunitaura end,
-				},
 			}, -- args
 		}, -- General
 	}, -- args
@@ -175,18 +120,14 @@ function DispelBorder:OnInitialize()
 	if not DispelBorderDB or DispelBorderDB.profiles then
 		DispelBorderDB = {}
 		DispelBorderDB.enabletarget = true
-		DispelBorderDB.enlargetarget = false
-		DispelBorderDB.enlargesstarget = false
 		DispelBorderDB.enablefocus = true
-		DispelBorderDB.enlargefocus = false
-		DispelBorderDB.enlargessfocus = false
-		DispelBorderDB.hookunitaura = false
 	end
-
-	-- only hook UnitAura if the option is enabled
-	if DispelBorderDB.hookunitaura then
-		UnitAura = DispelBorder_UnitAura
-	end
+	-- Drop legacy options that depended on replacing global aura APIs.
+	DispelBorderDB.enlargetarget = nil
+	DispelBorderDB.enlargesstarget = nil
+	DispelBorderDB.enlargefocus = nil
+	DispelBorderDB.enlargessfocus = nil
+	DispelBorderDB.hookunitaura = nil
 
 	-- installs option panel
 	LibStub("AceConfigRegistry-3.0"):RegisterOptionsTable("DispelBorder", options)
@@ -202,112 +143,122 @@ function DispelBorder:OnInitialize()
 end
 
 
--- current method hooks UnitAura and UnitBuff, this does the work for both function hooks
--- * returns a modified isStealable flag directly to the UI
--- * also optionally modifies the "unitCaster" return value to make stealable/dispellable buffs appear larger
--- * potentially modifies debuffType (set to "Enrage" if the buff is actually an enrage buff, instead of blank string)
-function DispelBorder_CheckBuff(name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff, ...)
-	-- this is the only one we need specifically, but all may be needed by Enrage-checking code below
-	local uid = select(1,...)
-	
-	-- if unitbuff/unitaura is being called on a unit that isn't target or focus, ignore it and return default data
-	if (uid ~= "target" and uid ~= "focus") then
-		return name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff
-	end
-
-	-- DB is created on ADDON_LOADED; avoid errors if an addon queries auras earlier
+-- Border updates are applied after Blizzard's TargetFrame_UpdateAuras.
+-- Replacing the global UnitBuff/UnitAura functions tainted Blizzard's secure
+-- target frame update and caused ADDON_ACTION_BLOCKED on the target healthbar.
+-- The border is drawn on an addon-owned texture so other addons that re-render
+-- target auras (QbUI-AuraFilter) cannot overwrite it.
+local function DispelBorder_ShouldShowOverlay(unit, auraIndex, filter)
 	if (not DispelBorderDB) then
-		return name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff
+		return false
 	end
-
-	-- if buff is actually stealable (we are a mage) and we should enlarge it
-	if (isStealable and ((uid == "target" and DispelBorderDB.enlargesstarget) or (uid == "focus" and DispelBorderDB.enlargessfocus))) then
-		unitCaster = "player"
-
-	-- if we have borders enabled for this unit type, this class can dispel enemy buffs in general, and the unit is an enemy
-	elseif (((uid == "target" and DispelBorderDB.enabletarget) or (uid == "focus" and DispelBorderDB.enablefocus)) and DispelBorder_CanDispelEnemy() and (UnitIsEnemy("player", uid) or UnitCanAttack("player", uid))) then
-		-- check for valid dispellable buff
-		
-		-- Some buffs do not expose Magic/Enrage in the aura return; read the
-		-- type from the tooltip in that case.
+	local name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID =
+		old_UnitBuff(unit, auraIndex, filter)
+	if (not name or not icon) then
+		return false
+	end
+	if (UnitIsUnit("player", unit)) then
+		return false
+	end
+	local isTarget = (unit == "target")
+	local isFocus = (unit == "focus")
+	if (not isTarget and not isFocus) then
+		return false
+	end
+	if (isStealable) then
+		-- Blizzard (or QbUI-AuraFilter) already draws the stealable border.
+		return false
+	end
+	local enabled = (isTarget and DispelBorderDB.enabletarget) or (isFocus and DispelBorderDB.enablefocus)
+	if (enabled and DispelBorder_CanDispelEnemy() and (UnitIsEnemy("player", unit) or UnitCanAttack("player", unit))) then
 		if (debuffType ~= "Magic" and debuffType ~= "Enrage") then
 			ResetTooltip()
-			DBT:SetUnitBuff(...) -- pass exact UnitBuff/UnitAura parameters to SetUnitBuff to make things easier
+			DBT:SetUnitBuff(unit, auraIndex, filter)
 			debuffType = GetTooltipAuraType() or debuffType
 		end
+		if (DispelBorder_CanDispelEnemyType(debuffType) or spellID == 74396) then
+			return true
+		end
+	end
+	return false
+end
 
-		-- if we can dispel it
-		if (DispelBorder_CanDispelEnemyType(debuffType)) or spellID == 74396 then
-			-- give it a border
-			isStealable = 1
-			
-			-- should we enlarge it?
-			if ((uid == "target" and DispelBorderDB.enlargetarget) or (uid == "focus" and DispelBorderDB.enlargefocus)) then
-				unitCaster = "player"
+local function DispelBorder_GetOverlay(frame)
+	local texture = frame.DispelBorderOverlay
+	if (not texture) then
+		texture = frame:CreateTexture(nil, "OVERLAY")
+		texture:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Stealable")
+		texture:SetSize(24, 24)
+		texture:SetPoint("CENTER", frame, "CENTER", 0, 0)
+		if (texture.SetBlendMode) then
+			texture:SetBlendMode("ADD")
+		end
+		texture:Hide()
+		frame.DispelBorderOverlay = texture
+	end
+	return texture
+end
+
+local function DispelBorder_UpdateFrame(self)
+	if (not DispelBorderDB or not self) then
+		return
+	end
+	local unit = self.unit
+	if (unit ~= "target" and unit ~= "focus") then
+		return
+	end
+	local selfName = self:GetName()
+	if (not selfName) then
+		return
+	end
+	local filter
+	if (_G.SHOW_CASTABLE_BUFFS == "1" and UnitCanAssist("player", unit)) then
+		filter = "RAID"
+	end
+	local maxBuffs = self.maxBuffs or 32
+	for i = 1, maxBuffs do
+		local frame = _G[selfName .. "Buff" .. i]
+		if (not frame) then
+			break
+		end
+		if (frame:IsShown()) then
+			local overlay = DispelBorder_GetOverlay(frame)
+			local auraIndex = frame:GetID()
+			if (auraIndex and DispelBorder_ShouldShowOverlay(unit, auraIndex, filter)) then
+				overlay:Show()
+			else
+				overlay:Hide()
 			end
 		end
 	end
-
-	-- return all parameters (debuffType, unitCaster, and isStealable are potentially modified)
-	return name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff
 end
 
--- API hook
--- modified in 1.3.9 to work with (unit, spellname, spellrank, filter) in addition to (unit, index, filter)
-function DispelBorder_UnitBuff(...)
-	-- get default stuff
-	local name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff  = old_UnitBuff(...)
+local dispelBorderPending = {}
+local dispelBorderScheduled = false
 
-	-- if unitbuff is being called on a unit that isn't target or focus, ignore it and return default data
-	local uid = select(1,...)
-	if (uid ~= "target" and uid ~= "focus") then
-		return name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff
+local function DispelBorder_FlushPending()
+	dispelBorderScheduled = false
+	for frame in pairs(dispelBorderPending) do
+		dispelBorderPending[frame] = nil
+		DispelBorder_UpdateFrame(frame)
 	end
-
-	-- check actual buff info and return potentially modified info based on if we can dispel or not
-	return DispelBorder_CheckBuff(name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff, ...)
 end
 
--- API hook
--- modified in 1.3.9 to work with (unit, spellname, spellrank, filter) in addition to (unit, index, filter)
-function DispelBorder_UnitAura(...)
-	local name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff = old_UnitAura(...)
-	
-	-- if unitaura is being called on a unit that isn't target or focus, ignore it and return default data
-	local uid = select(1,...)
-	if (uid ~= "target" and uid ~= "focus") then
-		return name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff
+local function DispelBorder_QueueUpdate(self)
+	if (not self) then
+		return
 	end
-	
-	-- get filter from the vararg list (can be 3 or 4 or non-existant) to see if we want buffs or debuffs
-	local filter = nil
-	local argc = select('#',...)
-	-- if there are 3 args and 2nd is a number (unit, index, filter)
-	if (argc == 3 and type(select(2,...)) == "number") then
-		filter = select(3,...)
-	-- if there are 4 args (unit, name, rank, filter)
-	elseif (argc == 4) then
-		filter = select(4,...)
+	dispelBorderPending[self] = true
+	if (dispelBorderScheduled) then
+		return
 	end
-	
-	-- are we looking for a debuff?
-	if (filter and filter:upper():find("HARMFUL")) then
-		-- removed debuff check, but the if-block logic we have now works fine so this is still here
-		return name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff
-	-- or a buff? (UnitAura defaults to a "HELPFUL" filter)
+	dispelBorderScheduled = true
+	if (C_Timer and C_Timer.After) then
+		C_Timer.After(0, DispelBorder_FlushPending)
 	else
-		-- check actual buff info and return potentially modified info based on if we can dispel or not
-		return DispelBorder_CheckBuff(name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff, ...)
+		DispelBorder_FlushPending()
 	end
-	
-	-- should never get here but better safe than sorry
-	return name, rank, icon, count, debuffType, duration, expirationTime, unitCaster, isStealable, shouldConsolidate, spellID, canApplyAura, isBossDebuff
 end
-
--- hook API functions
-UnitBuff = DispelBorder_UnitBuff
--- UnitAura hooking has been moved to DispelBorder:OnInitialize()
-
 
 
 -- just some helper functions to check dispel type logic
@@ -355,4 +306,28 @@ function DispelBorder_CanDispelEnemyType(t)
 	end
 	
 	return false
+end
+
+local dispelBorderHooked = false
+local function InstallDispelBorderHook()
+	if (dispelBorderHooked) then
+		return true
+	end
+	if (type(TargetFrame_UpdateAuras) ~= "function") then
+		return false
+	end
+	dispelBorderHooked = true
+	hooksecurefunc("TargetFrame_UpdateAuras", DispelBorder_QueueUpdate)
+	return true
+end
+
+if (not InstallDispelBorderHook()) then
+	local frame = CreateFrame("Frame")
+	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+	frame:SetScript("OnEvent", function(self)
+		if (not InstallDispelBorderHook()) then
+			print("|cffff8080DispelBorder:|r TargetFrame_UpdateAuras not found; border updates disabled.")
+		end
+		self:UnregisterAllEvents()
+	end)
 end
