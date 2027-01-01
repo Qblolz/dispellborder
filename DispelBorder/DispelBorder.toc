@@ -1,4 +1,5 @@
 ## Interface: 50400
+## X-SIRUS-VERSION: 1
 ## Title: DispelBorder
 ## Notes: Shows the same border around dispellable buffs that appears around spellstealable buffs
 ## Author: cybermind, Qblolz (Sirus Reborn adaptation)
